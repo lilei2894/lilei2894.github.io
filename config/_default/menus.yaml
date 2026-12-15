@@ -1,0 +1,16 @@
+# Navigation Links
+#   The weight parameter defines the order that the links will appear in.
+
+main:
+  - name: 首页
+    url: /
+    weight: 10
+  - name: 学术论文
+    url: /#papers
+    weight: 11
+  - name: 个人经历
+    url: experience/
+    weight: 20
+  - name: 科研项目
+    url: projects/
+    weight: 30
