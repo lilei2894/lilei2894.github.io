@@ -6,7 +6,7 @@
 # Website name (set in params.yaml under hugoblox.branding.name)
 title: ''
 # Website URL
-baseURL: 'https://lilei2894.github.io/'
+baseURL: 'https://lilei2894.github.io/academic_page/'
 
 ############################
 ## LANGUAGE
@@ -61,5 +61,14 @@ markup:
     lineNos: false
 security:
   _merge: deep
+  exec:
+    allow:
+      - '^(dart-)?sass$'
+      - '^go$'
+      - '^git$'
+      - '^node$'
+      - '^postcss$'
+      - '^tailwindcss$'
+      - '^npx$'
 sitemap:
   _merge: deep
