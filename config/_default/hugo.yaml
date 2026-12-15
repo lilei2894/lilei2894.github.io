@@ -6,7 +6,7 @@
 # Website name (set in params.yaml under hugoblox.branding.name)
 title: ''
 # Website URL
-baseURL: 'https://lilei2894.github.io/academic_page/'
+baseURL: 'https://lilei2894.github.io/'
 
 ############################
 ## LANGUAGE
