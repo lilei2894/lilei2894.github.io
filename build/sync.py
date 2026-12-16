@@ -24,7 +24,11 @@ import urllib.request
 
 SITE_ORIGIN = "https://3stones.notion.site"
 SPACE_ID = "d44abf8f-5ab3-422f-a755-3855b08aff05"
-ROOT_PAGE_ID = "8e519d9f-5654-43e6-930f-4f25f03c881a"
+ROOT_PAGE_ID = "8e519d9f-5654-43e6-930f-4f25f03c881a"   # Chinese page
+EN_PAGE_ID = "12bf852c-d22c-80da-92db-c3e76e8a5d5f"     # English page
+# shared project database (the EN page's collection_view lacks an explicit
+# collection pointer; fall back to this if no collection was crawled yet)
+FALLBACK_COLLECTION_ID = "d94c7836-6813-49b5-9d32-443a9b2c48ea"
 DIST = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "dist")
 
 UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
@@ -155,8 +159,13 @@ class Crawler:
                             todo.append(c["id"])
                 # collection views inside this block
                 if v.get("type") == "collection_view":
-                    self.crawl_collection(
-                        v.get("collection_id"), v.get("view_ids", [""])[0])
+                    cid = v.get("collection_id")
+                    if not cid:
+                        # embedded view without explicit collection pointer
+                        # (EN page case): reuse what we already have
+                        cid = next(iter(self.collections)) if self.collections \
+                            else FALLBACK_COLLECTION_ID
+                    self.crawl_collection(cid, v.get("view_ids", [""])[0])
             time.sleep(0.25)
         return root
 
@@ -250,12 +259,15 @@ def slug(s):
     return re.sub(r"[^a-z0-9]+", "-", str(s).lower()).strip("-") or "default"
 
 
+PAGE_LINKS = {ROOT_PAGE_ID: "/", EN_PAGE_ID: "/en/"}
+
+
 def resolve_link(link, blocks, projects):
     m = INTERNAL_LINK.match(link)
     if m:
         pid = dashify(m.group(1))
-        if pid == ROOT_PAGE_ID:
-            return "/"
+        if pid in PAGE_LINKS:
+            return PAGE_LINKS[pid]
         if pid in projects:
             return "/project/%s/" % pid
         return SITE_ORIGIN + "/" + m.group(1)
@@ -470,7 +482,7 @@ PROJECTS = {}   # project page id -> page value
 
 def build_page_html(page_val, blocks, imgmap, title_override=None):
     fmt = page_val.get("format", {}) or {}
-    seo_title = fmt.get("seo_title") or title_override or "个人主页"
+    seo_title = title_override or fmt.get("seo_title") or "个人主页"
     seo_desc = fmt.get("seo_description") or ""
     body = render_blocks([c for c in page_val.get("content", []) if isinstance(c, str)],
                          blocks, PROJECTS, imgmap)
@@ -598,12 +610,17 @@ def fetch_katex(dist):
 
 def main():
     t0 = time.time()
-    print("[1/5] crawling Notion ...", flush=True)
+    print("[1/5] crawling Notion (CN + EN) ...", flush=True)
     cr = Crawler()
     page = cr.crawl_page(ROOT_PAGE_ID)
     if not page:
         print("FATAL: could not fetch root page", file=sys.stderr)
         return 1
+    page_en = None
+    try:
+        page_en = cr.crawl_page(EN_PAGE_ID)
+    except Exception as e:
+        print("  EN page crawl failed (continuing without /en/): %r" % e, file=sys.stderr)
     COLLECTIONS.update(cr.collections)
 
     projects = {}
@@ -629,6 +646,15 @@ def main():
     index_html = build_page_html(page, cr.blocks, imgmap)
     with open(os.path.join(dist, "index.html"), "w", encoding="utf-8") as f:
         f.write(index_html)
+
+    en_html = ""
+    if page_en:
+        en_html = build_page_html(page_en, cr.blocks, imgmap,
+                                  title_override="Li Lei | Personal Homepage")
+        en_dir = os.path.join(dist, "en")
+        os.makedirs(en_dir, exist_ok=True)
+        with open(os.path.join(en_dir, "index.html"), "w", encoding="utf-8") as f:
+            f.write(en_html)
 
     with open(os.path.join(dist, "site.css"), "w", encoding="utf-8") as f:
         f.write(CSS)
@@ -662,11 +688,19 @@ def main():
                  "<p class=\"n-text\"><a href=\"/\">返回主页</a></p></div></body></html>"))
 
     print("[5/5] sanity check ...", flush=True)
+    plain = re.sub(r"<[^>]+>", "", index_html)
     must = ["联系方式", "项目经历", "科研成果", "工作经历", "教育经历", "兴趣爱好"]
-    missing = [m for m in must if m not in index_html]
+    missing = [m for m in must if m not in plain]
     if missing:
         print("FATAL: missing sections in index: %s" % missing, file=sys.stderr)
         return 1
+    if page_en:
+        plain_en = re.sub(r"<[^>]+>", "", en_html)
+        must_en = ["CONTACT", "PROJECT EXPERIENCE", "EDUCATION EXPERIENCE"]
+        missing_en = [m for m in must_en if m not in plain_en]
+        if missing_en:
+            print("FATAL: missing sections in EN page: %s" % missing_en, file=sys.stderr)
+            return 1
     if len(imgmap) < 5:
         print("FATAL: too few images (%d)" % len(imgmap), file=sys.stderr)
         return 1
