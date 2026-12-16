@@ -438,6 +438,9 @@ def render_block(v, blocks, projects, imgmap):
 
 def render_collection(v, blocks, projects, imgmap):
     coll_id = v.get("collection_id")
+    if not coll_id:
+        # EN page case: reuse the collection we actually crawled
+        coll_id = next(iter(COLLECTIONS)) if COLLECTIONS else FALLBACK_COLLECTION_ID
     # Crawler populated COLLECTIONS during crawl; look it up here
     data = COLLECTIONS.get(coll_id)
     if not data:
