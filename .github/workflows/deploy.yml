@@ -1,6 +1,12 @@
-name: Deploy site
+name: Sync Notion & deploy site
 
+# Re-crawls the published Notion page every 5 minutes and deploys it
+# as a static site. No secrets needed — the crawler uses Notion's
+# public (anonymous) endpoints, same as the notion.site frontend.
 on:
+  schedule:
+    - cron: "*/5 * * * *"
+  workflow_dispatch:
   push:
     branches: [ main ]
 
@@ -14,16 +20,29 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  deploy:
+  build-and-deploy:
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      # crawl Notion -> render dist/ (fails the job on any sanity error,
+      # so a broken page is never deployed; Pages keeps the last good version)
+      - name: Build static site from Notion
+        run: python build/sync.py
+
+      - name: Show build output
+        run: ls -R dist | head -50
+
       - uses: actions/configure-pages@v5
       - uses: actions/upload-pages-artifact@v3
         with:
-          path: .
+          path: dist
       - id: deployment
         uses: actions/deploy-pages@v4
