@@ -238,7 +238,8 @@ def rich_text(title, blocks, projects):
         esc = html.escape(text)
         if link:
             href = resolve_link(link, blocks, projects)
-            esc = '<a href="%s">%s</a>' % (html.escape(href, quote=True), esc)
+            if href:
+                esc = '<a href="%s">%s</a>' % (html.escape(href, quote=True), esc)
         if color:
             esc = '<span class="tc-%s">%s</span>' % (slug(color), esc)
         if "b" in flat:
@@ -250,7 +251,13 @@ def rich_text(title, blocks, projects):
         if "s" in flat:
             esc = "<del>%s</del>" % esc
         if hl:
-            esc = '<span class="hl hl-%s">%s</span>' % (slug(hl), esc)
+            if hl.endswith("_background") or color:
+                # background-style highlight; explicit text color wins otherwise
+                esc = '<span class="hl hl-%s">%s</span>' % (slug(hl), esc)
+            else:
+                # plain color value (blue/gray/...) renders as TEXT color
+                # on the source page (verified against reference screenshot)
+                esc = '<span class="tc-%s">%s</span>' % (slug(hl), esc)
         parts.append(esc)
     return "".join(parts)
 
@@ -270,7 +277,9 @@ def resolve_link(link, blocks, projects):
             return PAGE_LINKS[pid]
         if pid in projects:
             return "/project/%s/" % pid
-        return SITE_ORIGIN + "/" + m.group(1)
+        # target page is not part of this site (e.g. the WeChat QR page):
+        # render as plain text so links never leave lilei2894.github.io
+        return None
     return link
 
 
@@ -379,7 +388,13 @@ def render_block(v, blocks, projects, imgmap):
         if not inner and rt:
             inner = '<p class="n-text">%s</p>' % rt
         cls = "n-callout" + ("" if color in (None, "default") else " c-" + slug(color))
-        return '<div class="%s">%s</div>' % (cls, inner or rt or "&nbsp;")
+        icon = fmt.get("page_icon")
+        icon_html = ""
+        if isinstance(icon, str) and icon.startswith("http"):
+            icon_html = '<img class="n-callout-icon" src="%s" loading="lazy" alt="">' \
+                        % imgmap.get(icon, icon)
+        return '<div class="%s">%s<div class="n-callout-body">%s</div></div>' \
+               % (cls, icon_html, inner or rt or "&nbsp;")
 
     if t == "toggle":
         inner = render_blocks([c for c in v.get("content", []) if isinstance(c, str)],
@@ -469,7 +484,8 @@ def render_collection(v, blocks, projects, imgmap):
         if title:
             head.append('<span class="proj-title">%s</span>' % title)
         else:
-            head.append('<span class="proj-title untitled">无标题</span>')
+            head.append('<span class="proj-title untitled">%s</span>'
+                        % ("New Page" if UI_LANG == "en" else "新页面"))
         card.append('<div class="proj-foot">%s</div>' % "".join(head))
         cards.append('<a class="proj-card" href="/project/%s/">%s</a>' % (row["id"], "".join(card)))
     if not cards:
@@ -481,15 +497,19 @@ def render_collection(v, blocks, projects, imgmap):
 
 COLLECTIONS = {}
 PROJECTS = {}   # project page id -> page value
+UI_LANG = "zh"  # set by build_page_html; drives localized fallback strings
 
 
-def build_page_html(page_val, blocks, imgmap, title_override=None):
+def build_page_html(page_val, blocks, imgmap, title_override=None, lang="zh"):
+    global UI_LANG
+    UI_LANG = lang
     fmt = page_val.get("format", {}) or {}
     seo_title = title_override or fmt.get("seo_title") or "个人主页"
     seo_desc = fmt.get("seo_description") or ""
     body = render_blocks([c for c in page_val.get("content", []) if isinstance(c, str)],
                          blocks, PROJECTS, imgmap)
     return PAGE_TEMPLATE % {
+        "lang": "zh-CN" if lang == "zh" else "en",
         "title": html.escape(seo_title),
         "desc": html.escape(seo_desc),
         "body": body,
@@ -497,7 +517,7 @@ def build_page_html(page_val, blocks, imgmap, title_override=None):
 
 
 PAGE_TEMPLATE = """<!doctype html>
-<html lang="zh-CN">
+<html lang="%(lang)s">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -543,6 +563,9 @@ def collect_image_refs(blocks, projects):
             u = fmt.get(key)
             if isinstance(u, str) and u.startswith("http"):
                 refs.setdefault(u, (bid, 1000))
+        pi = fmt.get("page_icon")
+        if isinstance(pi, str) and pi.startswith("http"):
+            refs.setdefault(pi, (bid, 128))
         if v.get("type") == "image":
             src = (v.get("properties", {}) or {}).get("source") or []
             if src and isinstance(src[0], list) and src[0]:
@@ -653,7 +676,8 @@ def main():
     en_html = ""
     if page_en:
         en_html = build_page_html(page_en, cr.blocks, imgmap,
-                                  title_override="Li Lei | Personal Homepage")
+                                  title_override="Li Lei | Personal Homepage",
+                                  lang="en")
         en_dir = os.path.join(dist, "en")
         os.makedirs(en_dir, exist_ok=True)
         with open(os.path.join(en_dir, "index.html"), "w", encoding="utf-8") as f:
@@ -714,7 +738,7 @@ def main():
 CSS = r"""/* Notion-style static site (lilei2894.github.io) */
 :root{
   --text:#37352f; --muted:#9b9a97; --line:#e9e9e7;
-  --link:#2383e2; --bg:#ffffff;
+  --link:#337ea9; --bg:#ffffff;
   --mono:SFMono-Regular,Menlo,Consolas,"Liberation Mono",monospace;
 }
 *{box-sizing:border-box}
@@ -722,7 +746,7 @@ html,body{margin:0;padding:0;background:var(--bg);color:var(--text);
   font:14px/1.6 ui-sans-serif,-apple-system,BlinkMacSystemFont,"Segoe UI",
   "PingFang SC","Hiragino Sans GB","Microsoft YaHei",Helvetica,Arial,sans-serif}
 .page{max-width:1500px;margin:0 auto;padding:72px 48px 96px}
-a{color:var(--link);text-decoration:none}
+a{color:var(--link);text-decoration:underline;text-underline-offset:2px}
 a:hover{text-decoration:underline}
 code{font-family:var(--mono);font-size:.9em;color:#cb4b16;background:rgba(42,28,0,.07);
   padding:.1em .3em;border-radius:3px}
@@ -732,7 +756,11 @@ code{font-family:var(--mono);font-size:.9em;color:#cb4b16;background:rgba(42,28,
 .n-divider{border:none;border-top:1px solid var(--line);margin:1.3em 0}
 .n-text{margin:.6em 0}
 /* callout */
-.n-callout{background:#f7f6f3;border-radius:4px;padding:.7em 1em;margin:.7em 0;font-size:.95em}
+.n-callout{background:transparent;border:1px solid #e6e5e3;border-radius:6px;
+  padding:.7em 1em;margin:.7em 0;font-size:.95em;display:flex;gap:.6em;align-items:flex-start}
+.n-callout.c-gray-background{background:#f7f6f3;border-color:transparent}
+.n-callout-icon{width:20px;height:20px;flex:none;margin-top:.15em;object-fit:contain}
+.n-callout-body{flex:1;min-width:0}
 .n-callout .n-text{margin:.25em 0}
 /* toggle */
 .n-toggle{margin:.4em 0}
@@ -742,10 +770,11 @@ code{font-family:var(--mono);font-size:.9em;color:#cb4b16;background:rgba(42,28,
   font-size:.9em;vertical-align:middle;color:#37352f;transition:transform .15s}
 .n-toggle[open] summary::before{transform:rotate(90deg)}
 .n-toggle-body{margin:.3em 0 .3em 1.4em}
-/* lists (Notion triangle marker) */
+/* lists (Notion round-dot marker) */
 ul.n-list,ol.n-list{list-style:none;padding-left:1.35em;margin:.5em 0}
 ul.n-list li,ol.n-list li{margin:.35em 0;position:relative}
-ul.n-list li::before{content:"\25B8";position:absolute;left:-1.35em;top:.08em;font-size:.85em}
+ul.n-list li::before{content:"";position:absolute;left:-1.1em;top:.62em;
+  width:.32em;height:.32em;border-radius:50%;background:currentColor}
 /* columns (per-column grid ratios come from inline style) */
 .n-cols{display:grid;gap:2em;margin:.5em 0;align-items:start}
 .n-col{min-width:0}
@@ -757,7 +786,7 @@ ul.n-list li::before{content:"\25B8";position:absolute;left:-1.35em;top:.08em;fo
 .n-eq{margin:.5em 0;text-align:center;font-size:1.05em;overflow-x:auto}
 /* text colors (legacy "c" annotation) */
 .tc-red{color:#d44c47}
-.tc-blue{color:#0b6e99}
+.tc-blue{color:#337ea9}
 .tc-orange{color:#dd9900}
 .tc-yellow{color:#d9730d}
 .tc-green{color:#0f7b6c}
@@ -778,7 +807,7 @@ ul.n-list li::before{content:"\25B8";position:absolute;left:-1.35em;top:.08em;fo
 .hl-default_background{background:rgba(42,28,0,.06);border-radius:3px;padding:0 2px}
 /* block colors */
 .c-red{color:#e03e3e}
-.c-blue{color:#0b6e99}
+.c-blue{color:#337ea9}
 .c-gray{color:#787774}
 .c-orange{color:#dd9900}
 .c-yellow{color:#d9730d}
@@ -788,7 +817,7 @@ ul.n-list li::before{content:"\25B8";position:absolute;left:-1.35em;top:.08em;fo
 /* project gallery (Notion shows 4 cards per row on wide screens) */
 .proj-grid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:1em;margin:1em 0 1.2em}
 .proj-card{display:block;border:1px solid var(--line);border-radius:6px;overflow:hidden;
-  background:#fff;color:var(--text);transition:box-shadow .15s}
+  background:#fff;color:var(--text);text-decoration:none;transition:box-shadow .15s}
 .proj-card:hover{box-shadow:0 2px 12px rgba(15,15,15,.1);text-decoration:none}
 .proj-cover{aspect-ratio:16/9;background:#fafaf9}
 .proj-cover img{width:100%;height:100%;object-fit:cover;display:block}
