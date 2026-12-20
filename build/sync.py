@@ -144,6 +144,15 @@ class Crawler:
         while todo:
             batch, todo = todo[:60], todo[60:]
             self.sync([("block", i) for i in batch])
+            # the internal API occasionally drops records from a batch;
+            # retry the missing ids before giving up on them, otherwise
+            # their children are never discovered
+            for attempt in range(3):
+                miss = [i for i in batch if i not in self.blocks]
+                if not miss:
+                    break
+                time.sleep(1.0 * (attempt + 1))
+                self.sync([("block", i) for i in miss])
             for i in batch:
                 v = self.blocks.get(i)
                 if not v:
@@ -498,6 +507,7 @@ def render_collection(v, blocks, projects, imgmap):
 COLLECTIONS = {}
 PROJECTS = {}   # project page id -> page value
 UI_LANG = "zh"  # set by build_page_html; drives localized fallback strings
+FAVICON = ""    # set by main() when assets/favicon.png is present
 
 
 def build_page_html(page_val, blocks, imgmap, title_override=None, lang="zh"):
@@ -506,10 +516,31 @@ def build_page_html(page_val, blocks, imgmap, title_override=None, lang="zh"):
     fmt = page_val.get("format", {}) or {}
     seo_title = title_override or fmt.get("seo_title") or "个人主页"
     seo_desc = fmt.get("seo_description") or ""
+    # favicon: committed black logo asset wins; otherwise the page's own
+    # Notion icon, else the first image block (profile photo), so a favicon
+    # still exists and keeps syncing even without the asset
+    href = ""
+    if FAVICON:
+        href = FAVICON
+    else:
+        icon = fmt.get("page_icon")
+        if not isinstance(icon, str) or not icon:
+            for v in blocks.values():
+                if isinstance(v, dict) and v.get("type") == "image":
+                    f = v.get("format", {}) or {}
+                    icon = f.get("display_source") or f.get("original_source")
+                    if icon:
+                        break
+        if isinstance(icon, str) and icon:
+            href = imgmap.get(icon, icon)
+    icon_link = ""
+    if href:
+        icon_link = '<link rel="icon" href="%s">\n' % html.escape(href, quote=True)
     body = render_blocks([c for c in page_val.get("content", []) if isinstance(c, str)],
                          blocks, PROJECTS, imgmap)
     return PAGE_TEMPLATE % {
         "lang": "zh-CN" if lang == "zh" else "en",
+        "icon_link": icon_link,
         "title": html.escape(seo_title),
         "desc": html.escape(seo_desc),
         "body": body,
@@ -521,7 +552,7 @@ PAGE_TEMPLATE = """<!doctype html>
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>%(title)s</title>
+%(icon_link)s<title>%(title)s</title>
 <meta name="description" content="%(desc)s">
 <link rel="stylesheet" href="/site.css">
 <link rel="stylesheet" href="/katex/katex.min.css">
@@ -662,6 +693,13 @@ def main():
     refs = collect_image_refs(cr.blocks, projects)
     dist = os.path.abspath(DIST)
     os.makedirs(dist, exist_ok=True)
+    global FAVICON
+    fav_src = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                           "..", "assets", "favicon.png")
+    if os.path.exists(fav_src):
+        with open(fav_src, "rb") as f1, open(os.path.join(dist, "favicon.png"), "wb") as f2:
+            f2.write(f1.read())
+        FAVICON = "/favicon.png"
     imgmap = download_images(refs, dist)
     print("      images: %d found, %d saved" % (len(refs), len(imgmap)), flush=True)
 
@@ -715,18 +753,17 @@ def main():
                  "<p class=\"n-text\"><a href=\"/\">返回主页</a></p></div></body></html>"))
 
     print("[5/5] sanity check ...", flush=True)
-    plain = re.sub(r"<[^>]+>", "", index_html)
-    must = ["联系方式", "项目经历", "科研成果", "工作经历", "教育经历", "兴趣爱好"]
-    missing = [m for m in must if m not in plain]
-    if missing:
-        print("FATAL: missing sections in index: %s" % missing, file=sys.stderr)
+    # structural sanity: section headings get renamed/emojified in Notion
+    # over time, so guard against empty/collapsed crawls by heading count
+    # instead of exact section names
+    h2 = index_html.count('<h2 class="n-h2">')
+    if h2 < 5:
+        print("FATAL: only %d section headings in index" % h2, file=sys.stderr)
         return 1
     if page_en:
-        plain_en = re.sub(r"<[^>]+>", "", en_html)
-        must_en = ["CONTACT", "PROJECT EXPERIENCE", "EDUCATION EXPERIENCE"]
-        missing_en = [m for m in must_en if m not in plain_en]
-        if missing_en:
-            print("FATAL: missing sections in EN page: %s" % missing_en, file=sys.stderr)
+        h2_en = en_html.count('<h2 class="n-h2">')
+        if h2_en < 5:
+            print("FATAL: only %d section headings in EN page" % h2_en, file=sys.stderr)
             return 1
     if len(imgmap) < 5:
         print("FATAL: too few images (%d)" % len(imgmap), file=sys.stderr)
